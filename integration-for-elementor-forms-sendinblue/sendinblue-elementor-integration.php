@@ -5,9 +5,9 @@
  * Description: Easily connect and send data to sendinblue / Brevo from elementor forms.
  * Author: Webtica
  * Author URI: https://webtica.be/
- * Version: 2.1.5
- * Elementor tested up to: 4.3.5
- * Elementor Pro tested up to: 4.3.2
+ * Version: 2.2.0
+ * Elementor tested up to: 4.4.4
+ * Elementor Pro tested up to: 4.4.4
  */
 
 // Exit if accessed directly
@@ -24,7 +24,7 @@ require dirname(__FILE__).'/includes/settings.php';
 function sendinblue_integration_check_elementor_pro_is_active() {
 
 	if ( !is_plugin_active('elementor-pro/elementor-pro.php') ) {
-		echo "<div class='error'><p><strong>Sendinblue Elementor integration</strong> requires <strong> Elementor Pro plugin to be installed and activated</strong> </p></div>";
+		echo "<div class='error'><p><strong>Brevo (Sendinblue) Elementor integration</strong> requires <strong> Elementor Pro plugin to be installed and activated</strong> </p></div>";
 	}
 }
 add_action('admin_notices', 'sendinblue_integration_check_elementor_pro_is_active');

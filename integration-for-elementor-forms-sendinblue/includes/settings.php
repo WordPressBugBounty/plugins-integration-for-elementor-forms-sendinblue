@@ -22,8 +22,8 @@ class WebticaSendinblueFree {
 
 	public function webtica_sendinblue_add_plugin_page() {
 		add_options_page(
-			'Sendinblue', // page_title
-			'Sendinblue', // menu_title
+			'Brevo', // page_title
+			'Brevo', // menu_title
 			'manage_options', // capability
 			'webtica-sendinblue-free', // menu_slug
 			array( $this, 'webtica_sendinblue_create_admin_page' ) // function
@@ -34,7 +34,7 @@ class WebticaSendinblueFree {
 		$this->webtica_sendinblue_options = get_option( 'webtica_sendinblue_option_name' ); ?>
 
 		<div class="wrap">
-			<h2>Integration for Elementor form - Sendinblue</h2>
+			<h2>Integration for Elementor forms - Brevo (formerly Sendinblue)</h2>
 
 			<form method="post" action="options.php">
 				<?php
@@ -62,7 +62,7 @@ class WebticaSendinblueFree {
 
 		add_settings_field(
 			'global_api_key_webtica_sendinblue', // id
-			'Global Sendinblue API key', // title
+			'Global Brevo API key', // title
 			array( $this, 'global_api_key_webtica_sendinblue_callback' ), // callback
 			'webtica-sendinblue-admin', // page
 			'webtica_sendinblue_setting_section' // section
@@ -91,7 +91,7 @@ class WebticaSendinblueFree {
 	}
 
 	public function webtica_sendinblue_section_info() {
-		echo "Here you can find all your Webtica Integration for Elementor Form - Sendinblue settings";
+		echo "Here you can find all your Webtica Integration for Elementor Forms - Brevo settings";
 	}
 
 	public function global_api_key_webtica_sendinblue_callback() {

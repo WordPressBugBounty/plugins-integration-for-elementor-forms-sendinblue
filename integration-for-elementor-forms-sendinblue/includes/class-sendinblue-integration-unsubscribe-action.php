@@ -8,6 +8,25 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Sendinblue_Integration_Unsubscribe_Action_After_Submit extends \ElementorPro\Modules\Forms\Classes\Action_Base {
 
 	/**
+	 * Shared instance (used by the v3 form action and the Elementor V4 atomic form action).
+	 *
+	 * @var self|null
+	 */
+	private static $instance = null;
+
+	/**
+	 * Get the shared instance.
+	 *
+	 * @return self
+	 */
+	public static function instance() {
+		if ( null === self::$instance ) {
+			self::$instance = new self();
+		}
+		return self::$instance;
+	}
+
+	/**
 	 * Get Name
 	 *
 	 * Return the action name
@@ -28,7 +47,7 @@ class Sendinblue_Integration_Unsubscribe_Action_After_Submit extends \ElementorP
 	 * @return string
 	 */
 	public function get_label() {
-		return __( 'Sendinblue Unsubscribe', 'sendinblue-elementor-integration' );
+		return __( 'Brevo Unsubscribe', 'sendinblue-elementor-integration' );
 	}
 
 	/**
@@ -43,7 +62,7 @@ class Sendinblue_Integration_Unsubscribe_Action_After_Submit extends \ElementorP
 		$widget->start_controls_section(
 			'section_sendinblue_unsubscribe-elementor-integration',
 			[
-				'label' => __( 'Sendinblue Unsubscribe', 'sendinblue-elementor-integration' ),
+				'label' => __( 'Brevo Unsubscribe', 'sendinblue-elementor-integration' ),
 				'condition' => [
 					'submit_actions' => $this->get_name(),
 				],
@@ -54,14 +73,14 @@ class Sendinblue_Integration_Unsubscribe_Action_After_Submit extends \ElementorP
 			'unsubscribe_note_alert_delete',
 			[
 				'type' => \Elementor\Controls_Manager::RAW_HTML,
-				'raw' => __('<b>PLEASE NOTE - THIS ACTION DELETES THE INPUT EMAIL IN SENDINBLUE!</b>', 'sendinblue-elementor-integration'),
+				'raw' => __('<b>PLEASE NOTE - THIS ACTION DELETES THE INPUT EMAIL IN BREVO!</b>', 'sendinblue-elementor-integration'),
 			]
 		);
 
 		$widget->add_control(
 			'sendinblue_unsubscribe_use_global_api_key',
 			[
-				'label' => __( 'Global Sendinblue API key', 'sendinblue-elementor-integration' ),
+				'label' => __( 'Global Brevo API key', 'sendinblue-elementor-integration' ),
 				'type' => \Elementor\Controls_Manager::SWITCHER,
 				'separator' => 'before'
 			]
@@ -71,7 +90,7 @@ class Sendinblue_Integration_Unsubscribe_Action_After_Submit extends \ElementorP
 			'sendinblue_unsubscribe_use_global_api_key_note',
 			[
 				'type' => \Elementor\Controls_Manager::RAW_HTML,
-				'raw' => __('You can set your global API key <a href="' . admin_url( 'options-general.php?page=webtica-sendinblue-free' ) . '" target="_blank">here.</a> this means you only need to set your Sendinblue API key once.', 'sendinblue-elementor-integration'),
+				'raw' => __('You can set your global API key <a href="' . admin_url( 'options-general.php?page=webtica-sendinblue-free' ) . '" target="_blank">here.</a> this means you only need to set your Brevo API key once.', 'sendinblue-elementor-integration'),
 				'condition' => array(
 					'sendinblue_unsubscribe_use_global_api_key' => 'yes',
     			),
@@ -81,12 +100,12 @@ class Sendinblue_Integration_Unsubscribe_Action_After_Submit extends \ElementorP
 		$widget->add_control(
 			'sendinblue_unsubscribe_api',
 			[
-				'label' => __( 'Sendinblue API key', 'sendinblue-elementor-integration' ),
+				'label' => __( 'Brevo API key', 'sendinblue-elementor-integration' ),
 				'type' => \Elementor\Controls_Manager::TEXT,
 				'placeholder' => 'xkeysib-xxxxxxxx',
 				'label_block' => true,
 				'separator' => 'before',
-				'description' => __( 'Enter your V3 API key from Sendinblue', 'sendinblue-elementor-integration' ),
+				'description' => __( 'Enter your V3 API key from Brevo', 'sendinblue-elementor-integration' ),
 				'condition' => array(
 					'sendinblue_unsubscribe_use_global_api_key!' => 'yes',
     			),
@@ -188,14 +207,41 @@ class Sendinblue_Integration_Unsubscribe_Action_After_Submit extends \ElementorP
 	public function run( $record, $ajax_handler ) {
 		$settings = $record->get( 'form_settings' );
 
+		// Get submitted Form data
+		$raw_fields = $record->get( 'fields' );
+
+		// Normalize the Form Data
+		$fields = [];
+		foreach ( $raw_fields as $id => $field ) {
+			$fields[ $id ] = $field['value'];
+		}
+
+		$result = $this->process_submission( $settings, $fields );
+
+		if ( is_wp_error( $result ) && webtica_sendinblue_free_debug_enabled() ) {
+			error_log( 'Elementor forms Sendinblue integration - ' . $result->get_error_message() );
+		}
+	}
+
+	/**
+	 * Delete a contact in Brevo.
+	 *
+	 * Shared by the v3 form action (run) and the Elementor V4 atomic form action.
+	 *
+	 * @access public
+	 * @param array $settings Action settings, using the v3 setting keys (sendinblue_unsubscribe_*).
+	 * @param array $fields   Submitted values, keyed by the field ID used in the settings.
+	 * @return true|WP_Error True when Brevo accepted the request, WP_Error when nothing was sent or Brevo refused it.
+	 */
+	public function process_submission( $settings, $fields ) {
+
 		//Global key
 		$useglobalkey = isset( $settings['sendinblue_unsubscribe_use_global_api_key'] ) ? $settings['sendinblue_unsubscribe_use_global_api_key'] : '';
 		if ($useglobalkey == "yes") {
 			$webtica_sendinblue_options = get_option( 'webtica_sendinblue_option_name' );
-			$globalapikey = $webtica_sendinblue_options['global_api_key_webtica_sendinblue'];
+			$globalapikey = isset( $webtica_sendinblue_options['global_api_key_webtica_sendinblue'] ) ? $webtica_sendinblue_options['global_api_key_webtica_sendinblue'] : '';
 			if ( empty( $globalapikey ) ) {
-				if( webtica_sendinblue_free_debug_enabled() ) { error_log('Elementor forms Sendinblue integration - Sendinblue Global API Key not set.'); }
-				return;
+				return new WP_Error( 'sendinblue_config', 'Brevo Global API Key not set.' );
 			}
 			else {
 				$settings['sendinblue_unsubscribe_api'] = $globalapikey;
@@ -204,24 +250,13 @@ class Sendinblue_Integration_Unsubscribe_Action_After_Submit extends \ElementorP
 		else {
 			//  Make sure that there is an Sendinblue API key set
 			if ( empty( $settings['sendinblue_unsubscribe_api'] ) ) {
-				if( webtica_sendinblue_free_debug_enabled() ) { error_log('Elementor forms Sendinblue integration - Sendinblue API Key not set.'); }
-				return;
+				return new WP_Error( 'sendinblue_config', 'Brevo API Key not set.' );
 			}
 		}
 
 		// Make sure that there is a Sendinblue Email field ID
 		if ( empty( $settings['sendinblue_unsubscribe_email_field'] ) ) {
-			if( webtica_sendinblue_free_debug_enabled() ) { error_log('Elementor forms Sendinblue integration - Sendinblue e-mail field ID not set.'); }
-			return;
-		}
-
-		// Get submitted Form data
-		$raw_fields = $record->get( 'fields' );
-
-		// Normalize the Form Data
-		$fields = [];
-		foreach ( $raw_fields as $id => $field ) {
-			$fields[ $id ] = $field['value'];
+			return new WP_Error( 'sendinblue_config', 'Brevo e-mail field ID not set.' );
 		}
 
 		//Check if email field contains the elementor form attribute shortcodes
@@ -232,8 +267,7 @@ class Sendinblue_Integration_Unsubscribe_Action_After_Submit extends \ElementorP
 
 		// Make sure that the user has an email
 		if ( empty( $fields[ $settings['sendinblue_unsubscribe_email_field'] ] ) ) {
-			if( webtica_sendinblue_free_debug_enabled() ) { error_log('Elementor forms Sendinblue integration - Client did not enter an e-mail.'); }
-			return;
+			return new WP_Error( 'sendinblue_skipped', 'Client did not enter an e-mail.' );
 		}
 
 		//GDPR Checkbox
@@ -241,14 +275,12 @@ class Sendinblue_Integration_Unsubscribe_Action_After_Submit extends \ElementorP
 		if ($gdprcheckbox == "yes") {
 			//  Make sure that there is a acceptence field if switch is set
 			if ( empty( $settings['sendinblue_unsubscribe_gdpr_checkbox_field'] ) ) {
-				if( webtica_sendinblue_free_debug_enabled() ) { error_log('Elementor forms Sendinblue integration - Acceptence field ID is not set.'); }
-				return;
+				return new WP_Error( 'sendinblue_config', 'Acceptence field ID is not set.' );
 			}
 			// Make sure that checkbox is on
 			$gdprcheckboxchecked = isset( $fields[ $settings['sendinblue_unsubscribe_gdpr_checkbox_field'] ] ) ? $fields[ $settings['sendinblue_unsubscribe_gdpr_checkbox_field'] ] : '';
 			if ($gdprcheckboxchecked != "on") {
-				if( webtica_sendinblue_free_debug_enabled() ) { error_log('Elementor forms Sendinblue integration - GDPR Checkbox was not thicked.'); }
-				return;
+				return new WP_Error( 'sendinblue_skipped', 'GDPR Checkbox was not thicked.' );
 			}
 		}
 		
@@ -310,5 +342,20 @@ class Sendinblue_Integration_Unsubscribe_Action_After_Submit extends \ElementorP
 			// Log the complete response for detailed debugging
 			error_log('Elementor forms Sendinblue integration - Unsubscribe complete response: ' . wp_json_encode($unsubscribe_response)); 
 		}
+
+		if ( is_wp_error( $unsubscribe_response ) ) {
+			return new WP_Error( 'sendinblue_request_failed', 'Brevo request failed: ' . $unsubscribe_response->get_error_message() );
+		}
+
+		$unsubscribe_code = (int) wp_remote_retrieve_response_code( $unsubscribe_response );
+		// 404 means the contact does not exist (anymore): nothing left to delete.
+		if ( 404 !== $unsubscribe_code && ( $unsubscribe_code < 200 || $unsubscribe_code >= 300 ) ) {
+			return new WP_Error(
+				'sendinblue_api_error',
+				sprintf( 'Brevo returned HTTP %d: %s', $unsubscribe_code, wp_strip_all_tags( wp_remote_retrieve_body( $unsubscribe_response ) ) )
+			);
+		}
+
+		return true;
 	}
 }

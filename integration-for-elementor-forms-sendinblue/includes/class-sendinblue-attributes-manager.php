@@ -141,10 +141,12 @@ class Sendinblue_Attributes_Manager {
 	 * Get cached attributes or fetch from API
 	 * Cache expires after 1 hour
 	 *
-	 * @param string $api_key The Brevo API key
+	 * @param string $api_key     The Brevo API key
+	 * @param bool   $allow_fetch Whether a request to Brevo may be made on a cache miss. When false,
+	 *                            only cached attributes are returned (empty array on a miss).
 	 * @return array|WP_Error Array of attributes or error
 	 */
-	public function get_attributes( $api_key ) {
+	public function get_attributes( $api_key, $allow_fetch = true ) {
 
 		if ( empty( $api_key ) ) {
 			if ( webtica_sendinblue_free_debug_enabled() ) {
@@ -161,6 +163,10 @@ class Sendinblue_Attributes_Manager {
 				error_log( sprintf( 'Sendinblue Attributes Manager - Returning %d cached attributes', count( $cached ) ) );
 			}
 			return $cached;
+		}
+
+		if ( ! $allow_fetch ) {
+			return array();
 		}
 
 		if ( webtica_sendinblue_free_debug_enabled() ) {

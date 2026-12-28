@@ -8,11 +8,42 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Sendinblue_Integration_Action_After_Submit extends \ElementorPro\Modules\Forms\Classes\Action_Base {
 
 	/**
+	 * Shared instance (used by the v3 form action and the Elementor V4 atomic form action).
+	 *
+	 * @var self|null
+	 */
+	private static $instance = null;
+
+	/**
+	 * Transient holding the form scan result (API keys + custom attribute names used by forms with this action).
+	 */
+	const FORM_SCAN_TRANSIENT = 'sendinblue_form_scan';
+
+	/**
+	 * How long the form scan result is cached. It is also cleared when a form using this action is saved
+	 * and by the "Clear Cache & Refresh" button.
+	 */
+	const FORM_SCAN_TTL = 12 * HOUR_IN_SECONDS;
+
+	/**
+	 * Get the shared instance.
+	 *
+	 * @return self
+	 */
+	public static function instance() {
+		if ( null === self::$instance ) {
+			self::$instance = new self();
+		}
+		return self::$instance;
+	}
+
+	/**
 	 * Constructor
 	 */
 	public function __construct() {
 		add_action( 'wp_ajax_sendinblue_clear_attributes_cache', array( $this, 'ajax_clear_attributes_cache' ) );
 		add_action( 'elementor/editor/after_enqueue_scripts', array( $this, 'enqueue_editor_scripts' ) );
+		add_action( 'elementor/document/after_save', array( $this, 'maybe_clear_form_scan_cache' ), 10, 2 );
 	}
 
 	/**
@@ -177,6 +208,36 @@ class Sendinblue_Integration_Action_After_Submit extends \ElementorPro\Modules\F
 	}
 
 	/**
+	 * Whether a submitted value is empty.
+	 *
+	 * Empty values are never sent to Brevo: with updateEnabled Brevo would overwrite the
+	 * existing contact value with an empty one when an optional field is left blank
+	 * (for boolean attributes this would reset an existing true to false).
+	 *
+	 * @param mixed $value Submitted value.
+	 * @return bool
+	 */
+	private function is_empty_submitted_value( $value ) {
+		if ( is_array( $value ) ) {
+			return 0 === count( array_filter( array_map( 'strval', $value ), 'strlen' ) );
+		}
+		return '' === trim( (string) $value );
+	}
+
+	/**
+	 * Flatten a multi value field (checkboxes, multi select) to a comma separated string.
+	 *
+	 * @param mixed $value Submitted value.
+	 * @return string
+	 */
+	private function flatten_submitted_value( $value ) {
+		if ( is_array( $value ) ) {
+			return implode( ', ', array_filter( array_map( 'strval', $value ), 'strlen' ) );
+		}
+		return (string) $value;
+	}
+
+	/**
 	 * Get Name
 	 *
 	 * Return the action name
@@ -233,18 +294,65 @@ class Sendinblue_Integration_Action_After_Submit extends \ElementorPro\Modules\F
 
 		// Clear per API key first: works with persistent object caches (Redis/Memcached)
 		// where transients are not stored in the options table.
-		foreach ( $this->get_all_api_keys() as $api_key ) {
+		// This is an explicit refresh by an editor user, so a (cheap) form scan is allowed here.
+		foreach ( $this->get_all_api_keys( true ) as $api_key ) {
 			$attributes_manager->clear_cache( $api_key );
 		}
 		$attributes_manager->clear_cache();
 
-		// Also clear saved custom attributes cache so it re-scans after Brevo attributes are refreshed
-		delete_transient( 'sendinblue_saved_custom_attributes' );
-
-		// Clear the cached form API-key list so it re-scans too
-		delete_transient( 'sendinblue_all_api_keys' );
+		// Clear the cached form scan (API keys + saved custom attributes) so it re-scans on the next editor load
+		$this->clear_form_scan_cache();
 
 		wp_send_json_success();
+	}
+
+	/**
+	 * Delete the cached form scan (and the two transients used by plugin versions up to 2.1.5).
+	 */
+	private function clear_form_scan_cache() {
+		delete_transient( self::FORM_SCAN_TRANSIENT );
+		delete_transient( 'sendinblue_saved_custom_attributes' );
+		delete_transient( 'sendinblue_all_api_keys' );
+	}
+
+	/**
+	 * Clear the cached form scan when a saved Elementor document contains a form using this action,
+	 * so a new form-specific API key or custom attribute shows up without waiting for the cache to expire.
+	 *
+	 * @param \Elementor\Core\Base\Document $document Saved document.
+	 * @param array                         $data     Saved data.
+	 */
+	public function maybe_clear_form_scan_cache( $document, $data ) {
+		if ( ! is_array( $data ) || ! isset( $data['elements'] ) ) {
+			return;
+		}
+
+		if ( false !== strpos( wp_json_encode( $data['elements'] ), $this->get_name() ) ) {
+			$this->clear_form_scan_cache();
+		}
+	}
+
+	/**
+	 * Whether the current request may scan the database for forms that use this action.
+	 *
+	 * The scan only feeds the dropdowns of the Elementor editor panel, so it is limited to editor
+	 * requests. On the front end (page views, form submissions) and in REST/MCP requests only a
+	 * cached result is used, so a visitor never waits for it.
+	 *
+	 * Disable it completely with define( 'WEBTICA_SENDINBLUE_DISABLE_FORM_SCAN', true ) in wp-config.php,
+	 * or with the 'webtica_sendinblue_scan_forms' filter (return false to skip the scan, true to always allow it).
+	 *
+	 * @return bool
+	 */
+	private function can_scan_forms() {
+		if ( defined( 'WEBTICA_SENDINBLUE_DISABLE_FORM_SCAN' ) && WEBTICA_SENDINBLUE_DISABLE_FORM_SCAN ) {
+			return false;
+		}
+
+		$action     = isset( $_REQUEST['action'] ) ? sanitize_key( wp_unslash( $_REQUEST['action'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification
+		$is_editor  = in_array( $action, array( 'elementor', 'elementor_ajax' ), true );
+
+		return (bool) apply_filters( 'webtica_sendinblue_scan_forms', $is_editor );
 	}
 
 	/**
@@ -261,8 +369,13 @@ class Sendinblue_Integration_Action_After_Submit extends \ElementorPro\Modules\F
 			'' => __( '-- Select Attribute / Empty --', 'sendinblue-elementor-integration' ),
 		);
 
+		// These options only matter in the editor panel. Outside the editor (front end, form
+		// submissions, REST) neither the database scan nor a Brevo API request may run: only cached
+		// data is used, so a visitor submitting a form never waits for them.
+		$is_editor_request = $this->can_scan_forms();
+
 		// Collect all unique API keys from global settings and forms
-		$api_keys = $this->get_all_api_keys();
+		$api_keys = $this->get_all_api_keys( $is_editor_request );
 
 		if ( webtica_sendinblue_free_debug_enabled() ) {
 			error_log( sprintf( 'Sendinblue: Found %d unique API key(s)', count( $api_keys ) ) );
@@ -277,7 +390,7 @@ class Sendinblue_Integration_Action_After_Submit extends \ElementorPro\Modules\F
 				continue;
 			}
 
-			$attributes = $attributes_manager->get_attributes( $api_key );
+			$attributes = $attributes_manager->get_attributes( $api_key, $is_editor_request );
 
 			if ( webtica_sendinblue_free_debug_enabled() ) {
 				error_log( sprintf( 'Sendinblue: Fetched %d attributes from API key ending in ...%s',
@@ -322,7 +435,7 @@ class Sendinblue_Integration_Action_After_Submit extends \ElementorPro\Modules\F
 
 		// Include saved custom attributes from all forms to ensure they appear in dropdown
 		// This helps with migration from older versions where custom text was allowed
-		$saved_attributes = $this->get_saved_custom_attributes();
+		$saved_attributes = $this->get_saved_custom_attributes( $is_editor_request );
 		foreach ( $saved_attributes as $attr_name ) {
 			if ( ! isset( $options[ $attr_name ] ) ) {
 				$options[ $attr_name ] = $attr_name . ' (custom)';
@@ -335,52 +448,114 @@ class Sendinblue_Integration_Action_After_Submit extends \ElementorPro\Modules\F
 	/**
 	 * Get all unique API keys from global settings and forms
 	 *
+	 * @param bool $allow_scan Whether a database scan may run when nothing is cached.
 	 * @return array Array of unique API keys
 	 */
-	private function get_all_api_keys() {
-		// Check cache first — this runs on every Elementor editor render.
-		$cached = get_transient( 'sendinblue_all_api_keys' );
-		if ( false !== $cached && is_array( $cached ) ) {
-			return $cached;
-		}
-
+	private function get_all_api_keys( $allow_scan = true ) {
 		$api_keys = array();
 
-		// Get global API key
+		// Get global API key (cheap, always read fresh)
 		$webtica_sendinblue_options = get_option( 'webtica_sendinblue_option_name' );
 		if ( ! empty( $webtica_sendinblue_options['global_api_key_webtica_sendinblue'] ) ) {
 			$api_keys[] = $webtica_sendinblue_options['global_api_key_webtica_sendinblue'];
 		}
 
-		// Get form-specific API keys from database.
-		// Filter by content so only forms using this integration are scanned
-		// (faster, and avoids the arbitrary row cap that could miss forms).
-		global $wpdb;
-		$like = '%' . $wpdb->esc_like( 'sendinblue integration' ) . '%';
-		$posts = $wpdb->get_results( $wpdb->prepare(
-			"SELECT meta_value
-			FROM {$wpdb->postmeta}
-			WHERE meta_key = '_elementor_data'
-			AND meta_value LIKE %s",
-			$like
-		) );
-
-		foreach ( $posts as $post ) {
-			$elementor_data = json_decode( $post->meta_value, true );
-			if ( empty( $elementor_data ) || ! is_array( $elementor_data ) ) {
-				continue;
-			}
-
-			$this->extract_api_keys( $elementor_data, $api_keys );
-		}
+		// Form-specific API keys (from the cached form scan)
+		$scan = $this->get_form_scan( $allow_scan );
+		$api_keys = array_merge( $api_keys, $scan['api_keys'] );
 
 		// Unique keys, re-indexed.
-		$unique_keys = array_values( array_unique( array_filter( $api_keys ) ) );
+		return array_values( array_unique( array_filter( $api_keys ) ) );
+	}
 
-		// Cache for 1 hour; cleared alongside the attributes cache on refresh.
-		set_transient( 'sendinblue_all_api_keys', $unique_keys, HOUR_IN_SECONDS );
+	/**
+	 * Get the result of the form scan: API keys and custom attribute names used by forms with this action.
+	 *
+	 * One scan feeds both lists (it used to be two separate full scans of the Elementor data) and the
+	 * result is cached. Without a cache and without permission to scan (see can_scan_forms()) an empty
+	 * result is returned and nothing is cached, so the next editor load scans once.
+	 *
+	 * @param bool $allow_scan Whether a database scan may run when nothing is cached.
+	 * @return array array( 'api_keys' => string[], 'attributes' => string[] )
+	 */
+	private function get_form_scan( $allow_scan = true ) {
+		$cached = get_transient( self::FORM_SCAN_TRANSIENT );
+		if ( is_array( $cached ) && isset( $cached['api_keys'], $cached['attributes'] ) ) {
+			return $cached;
+		}
 
-		return $unique_keys;
+		if ( ! $allow_scan ) {
+			return array( 'api_keys' => array(), 'attributes' => array() );
+		}
+
+		$scan = $this->scan_forms();
+
+		set_transient( self::FORM_SCAN_TRANSIENT, $scan, self::FORM_SCAN_TTL );
+
+		return $scan;
+	}
+
+	/**
+	 * Scan the Elementor data of all documents that contain a form using this action.
+	 *
+	 * Revisions (and autosaves, which are revisions too) are skipped: they can be tens of thousands of rows
+	 * on a long-running site and hold older copies of the same forms. The ID lookup does not read the large
+	 * meta_value column; only the remaining rows are then filtered on the action name, in small batches.
+	 *
+	 * @return array array( 'api_keys' => string[], 'attributes' => string[] )
+	 */
+	private function scan_forms() {
+		global $wpdb;
+
+		$api_keys        = array();
+		$attribute_names = array();
+
+		$post_ids = (array) $wpdb->get_col(
+			"SELECT pm.post_id
+			FROM {$wpdb->postmeta} pm
+			INNER JOIN {$wpdb->posts} p ON p.ID = pm.post_id
+			WHERE pm.meta_key = '_elementor_data'
+			AND p.post_type <> 'revision'
+			AND p.post_status NOT IN ( 'auto-draft', 'trash' )"
+		);
+
+		$like = '%' . $wpdb->esc_like( $this->get_name() ) . '%';
+
+		foreach ( array_chunk( array_map( 'absint', $post_ids ), 25 ) as $batch ) {
+			$id_list = implode( ',', $batch );
+			$rows    = $wpdb->get_col( $wpdb->prepare(
+				"SELECT meta_value
+				FROM {$wpdb->postmeta}
+				WHERE meta_key = '_elementor_data'
+				AND post_id IN ( {$id_list} )
+				AND meta_value LIKE %s",
+				$like
+			) );
+
+			foreach ( (array) $rows as $meta_value ) {
+				$elementor_data = json_decode( $meta_value, true );
+				if ( empty( $elementor_data ) || ! is_array( $elementor_data ) ) {
+					continue;
+				}
+
+				$this->extract_api_keys( $elementor_data, $api_keys );
+				$this->extract_saved_attributes( $elementor_data, $attribute_names );
+			}
+		}
+
+		if ( webtica_sendinblue_free_debug_enabled() ) {
+			error_log( sprintf(
+				'Sendinblue: Form scan checked %d documents (revisions skipped), found %d API key(s) and %d custom attribute(s)',
+				count( $post_ids ),
+				count( array_unique( $api_keys ) ),
+				count( array_unique( $attribute_names ) )
+			) );
+		}
+
+		return array(
+			'api_keys'   => array_values( array_unique( array_filter( $api_keys ) ) ),
+			'attributes' => array_values( array_unique( array_filter( $attribute_names ) ) ),
+		);
 	}
 
 	/**
@@ -421,52 +596,13 @@ class Sendinblue_Integration_Action_After_Submit extends \ElementorPro\Modules\F
 	/**
 	 * Get saved custom attributes from all forms
 	 *
+	 * @param bool $allow_scan Whether a database scan may run when nothing is cached.
 	 * @return array Array of unique attribute names
 	 */
-	private function get_saved_custom_attributes() {
-		// Check cache first
-		$cached = get_transient( 'sendinblue_saved_custom_attributes' );
-		if ( false !== $cached && is_array( $cached ) ) {
-			return $cached;
-		}
+	private function get_saved_custom_attributes( $allow_scan = true ) {
+		$scan = $this->get_form_scan( $allow_scan );
 
-		global $wpdb;
-
-		$attribute_names = array();
-
-		// Get Elementor data only for forms using this integration.
-		$like = '%' . $wpdb->esc_like( 'sendinblue integration' ) . '%';
-		$posts = $wpdb->get_results( $wpdb->prepare(
-			"SELECT meta_value
-			FROM {$wpdb->postmeta}
-			WHERE meta_key = '_elementor_data'
-			AND meta_value LIKE %s",
-			$like
-		) );
-
-		if ( webtica_sendinblue_free_debug_enabled() ) {
-			error_log( sprintf( 'Sendinblue: Scanning %d posts for custom attributes', count( $posts ) ) );
-		}
-
-		foreach ( $posts as $post ) {
-			$elementor_data = json_decode( $post->meta_value, true );
-			if ( empty( $elementor_data ) || ! is_array( $elementor_data ) ) {
-				continue;
-			}
-
-			$this->extract_saved_attributes( $elementor_data, $attribute_names );
-		}
-
-		$unique_attributes = array_unique( $attribute_names );
-
-		if ( webtica_sendinblue_free_debug_enabled() ) {
-			error_log( sprintf( 'Sendinblue: Found %d unique custom attributes: %s', count( $unique_attributes ), implode( ', ', $unique_attributes ) ) );
-		}
-
-		// Cache for 1 hour
-		set_transient( 'sendinblue_saved_custom_attributes', $unique_attributes, HOUR_IN_SECONDS );
-
-		return $unique_attributes;
+		return $scan['attributes'];
 	}
 
 	/**
@@ -511,7 +647,7 @@ class Sendinblue_Integration_Action_After_Submit extends \ElementorPro\Modules\F
 	 * @return string
 	 */
 	public function get_label() {
-		return __( 'Sendinblue', 'sendinblue-elementor-integration' );
+		return __( 'Brevo', 'sendinblue-elementor-integration' );
 	}
 
 	/**
@@ -526,7 +662,7 @@ class Sendinblue_Integration_Action_After_Submit extends \ElementorPro\Modules\F
 		$widget->start_controls_section(
 			'section_sendinblue-elementor-integration',
 			[
-				'label' => __( 'Sendinblue', 'sendinblue-elementor-integration' ),
+				'label' => __( 'Brevo', 'sendinblue-elementor-integration' ),
 				'condition' => [
 					'submit_actions' => $this->get_name(),
 				],
@@ -536,7 +672,7 @@ class Sendinblue_Integration_Action_After_Submit extends \ElementorPro\Modules\F
 		$widget->add_control(
 			'sendinblue_use_global_api_key',
 			[
-				'label' => __( 'Global Sendinblue API key', 'sendinblue-elementor-integration' ),
+				'label' => __( 'Global Brevo API key', 'sendinblue-elementor-integration' ),
 				'type' => \Elementor\Controls_Manager::SWITCHER,
 				'separator' => 'before'
 			]
@@ -546,7 +682,7 @@ class Sendinblue_Integration_Action_After_Submit extends \ElementorPro\Modules\F
 			'sendinblue_use_global_api_key_note',
 			[
 				'type' => \Elementor\Controls_Manager::RAW_HTML,
-				'raw' => __('You can set your global API key <a href="' . admin_url( 'options-general.php?page=webtica-sendinblue-free' ) . '" target="_blank">here.</a> this means you only need to set your Sendinblue API key once.', 'sendinblue-elementor-integration'),
+				'raw' => __('You can set your global API key <a href="' . admin_url( 'options-general.php?page=webtica-sendinblue-free' ) . '" target="_blank">here.</a> this means you only need to set your Brevo API key once.', 'sendinblue-elementor-integration'),
 				'condition' => array(
 					'sendinblue_use_global_api_key' => 'yes',
     			),
@@ -556,12 +692,12 @@ class Sendinblue_Integration_Action_After_Submit extends \ElementorPro\Modules\F
 		$widget->add_control(
 			'sendinblue_api',
 			[
-				'label' => __( 'Sendinblue API key', 'sendinblue-elementor-integration' ),
+				'label' => __( 'Brevo API key', 'sendinblue-elementor-integration' ),
 				'type' => \Elementor\Controls_Manager::TEXT,
 				'placeholder' => 'xkeysib-xxxxxxxx',
 				'label_block' => true,
 				'separator' => 'before',
-				'description' => __( 'Enter your V3 API key from Sendinblue', 'sendinblue-elementor-integration' ),
+				'description' => __( 'Enter your V3 API key from Brevo', 'sendinblue-elementor-integration' ),
 				'condition' => array(
 					'sendinblue_use_global_api_key!' => 'yes',
     			),
@@ -657,7 +793,7 @@ class Sendinblue_Integration_Action_After_Submit extends \ElementorPro\Modules\F
 		$widget->add_control(
 			'sendinblue_list',
 			[
-				'label' => __( 'Sendinblue List ID', 'sendinblue-elementor-integration' ),
+				'label' => __( 'Brevo List ID', 'sendinblue-elementor-integration' ),
 				'type' => \Elementor\Controls_Manager::NUMBER,
 				'placeholder' => '5',
 				'separator' => 'before',
@@ -875,54 +1011,6 @@ class Sendinblue_Integration_Action_After_Submit extends \ElementorPro\Modules\F
 	public function run( $record, $ajax_handler ) {
 		$settings = $record->get( 'form_settings' );
 
-		//Global key
-		$useglobalkey = isset( $settings['sendinblue_use_global_api_key'] ) ? $settings['sendinblue_use_global_api_key'] : '';
-		if ($useglobalkey == "yes") {
-			$webtica_sendinblue_options = get_option( 'webtica_sendinblue_option_name' );
-			$globalapikey = isset( $webtica_sendinblue_options['global_api_key_webtica_sendinblue'] ) ? $webtica_sendinblue_options['global_api_key_webtica_sendinblue'] : '';
-			if ( empty( $globalapikey ) ) {
-				if( webtica_sendinblue_free_debug_enabled() ) { error_log('Elementor forms Sendinblue integration - Sendinblue Global API Key not set.'); }
-				return;
-			}
-			else {
-				$settings['sendinblue_api'] = $globalapikey;
-			}
-		}
-		else {
-			//  Make sure that there is an Sendinblue API key set
-			if ( empty( $settings['sendinblue_api'] ) ) {
-				if( webtica_sendinblue_free_debug_enabled() ) { error_log('Elementor forms Sendinblue integration - Sendinblue API Key not set.'); }
-				return;
-			}
-		}
-
-		//  Make sure that there is a Sendinblue list ID
-		if ( empty( $settings['sendinblue_list'] ) ) {
-			if( webtica_sendinblue_free_debug_enabled() ) { error_log('Elementor forms Sendinblue integration - Sendinblue list ID not set.'); }
-			return;
-		}
-
-		//Check double optin fields
-		$doubleoptinurl = get_site_url(); // Default URL — overridden below if a custom redirect is set
-		$doubleoptin = isset( $settings['sendinblue_double_optin'] ) ? $settings['sendinblue_double_optin'] : '';
-		if ($doubleoptin == "yes") {
-			//  Make sure that there is a Sendinblue double optin ID if switch is set
-			if ( empty( $settings['sendinblue_double_optin_template'] ) ) {
-				if( webtica_sendinblue_free_debug_enabled() ) { error_log('Elementor forms Sendinblue integration - Sendinblue double optin template ID not set.'); }
-				return;
-			}
-			//  Use custom redirect URL if provided, otherwise keep the site URL default set above
-			if ( ! empty( $settings['sendinblue_double_optin_redirect_url'] ) ) {
-				$doubleoptinurl = $settings['sendinblue_double_optin_redirect_url'];
-			}
-		}
-
-		// Make sure that there is a Sendinblue Email field ID
-		if ( empty( $settings['sendinblue_email_field'] ) ) {
-			if( webtica_sendinblue_free_debug_enabled() ) { error_log('Elementor forms Sendinblue integration - Sendinblue e-mail field ID not set.'); }
-			return;
-		}
-
 		// Get submitted Form data
 		$raw_fields = $record->get( 'fields' );
 
@@ -932,26 +1020,85 @@ class Sendinblue_Integration_Action_After_Submit extends \ElementorPro\Modules\F
 			$fields[ $id ] = $field['value'];
 		}
 
+		$result = $this->process_submission( $settings, $fields );
+
+		if ( is_wp_error( $result ) && webtica_sendinblue_free_debug_enabled() ) {
+			error_log( 'Elementor forms Sendinblue integration - ' . $result->get_error_message() );
+		}
+	}
+
+	/**
+	 * Send a submission to Brevo.
+	 *
+	 * Shared by the v3 form action (run) and the Elementor V4 atomic form action.
+	 *
+	 * @access public
+	 * @param array $settings Action settings, using the v3 setting keys (sendinblue_*).
+	 * @param array $fields   Submitted values, keyed by the field ID used in the settings.
+	 * @return true|WP_Error True when Brevo accepted the request, WP_Error when nothing was sent or Brevo refused it.
+	 */
+	public function process_submission( $settings, $fields ) {
+
+		//Global key
+		$useglobalkey = isset( $settings['sendinblue_use_global_api_key'] ) ? $settings['sendinblue_use_global_api_key'] : '';
+		if ($useglobalkey == "yes") {
+			$webtica_sendinblue_options = get_option( 'webtica_sendinblue_option_name' );
+			$globalapikey = isset( $webtica_sendinblue_options['global_api_key_webtica_sendinblue'] ) ? $webtica_sendinblue_options['global_api_key_webtica_sendinblue'] : '';
+			if ( empty( $globalapikey ) ) {
+				return new WP_Error( 'sendinblue_config', 'Brevo Global API Key not set.' );
+			}
+			else {
+				$settings['sendinblue_api'] = $globalapikey;
+			}
+		}
+		else {
+			//  Make sure that there is an Sendinblue API key set
+			if ( empty( $settings['sendinblue_api'] ) ) {
+				return new WP_Error( 'sendinblue_config', 'Brevo API Key not set.' );
+			}
+		}
+
+		//  Make sure that there is a Sendinblue list ID
+		if ( empty( $settings['sendinblue_list'] ) ) {
+			return new WP_Error( 'sendinblue_config', 'Brevo list ID not set.' );
+		}
+
+		//Check double optin fields
+		$doubleoptinurl = get_site_url(); // Default URL — overridden below if a custom redirect is set
+		$doubleoptin = isset( $settings['sendinblue_double_optin'] ) ? $settings['sendinblue_double_optin'] : '';
+		if ($doubleoptin == "yes") {
+			//  Make sure that there is a Sendinblue double optin ID if switch is set
+			if ( empty( $settings['sendinblue_double_optin_template'] ) ) {
+				return new WP_Error( 'sendinblue_config', 'Brevo double optin template ID not set.' );
+			}
+			//  Use custom redirect URL if provided, otherwise keep the site URL default set above
+			if ( ! empty( $settings['sendinblue_double_optin_redirect_url'] ) ) {
+				$doubleoptinurl = $settings['sendinblue_double_optin_redirect_url'];
+			}
+		}
+
+		// Make sure that there is a Sendinblue Email field ID
+		if ( empty( $settings['sendinblue_email_field'] ) ) {
+			return new WP_Error( 'sendinblue_config', 'Brevo e-mail field ID not set.' );
+		}
+
 		//GDPR Checkbox
 		$gdprcheckbox = isset( $settings['sendinblue_gdpr_checkbox'] ) ? $settings['sendinblue_gdpr_checkbox'] : '';
 		if ($gdprcheckbox == "yes") {
 			//  Make sure that there is a acceptence field if switch is set
 			if ( empty( $settings['sendinblue_gdpr_checkbox_field'] ) ) {
-				if( webtica_sendinblue_free_debug_enabled() ) { error_log('Elementor forms Sendinblue integration - Acceptence field ID is not set.'); }
-				return;
+				return new WP_Error( 'sendinblue_config', 'Acceptence field ID is not set.' );
 			}
 			// Make sure that checkbox is on
 			$gdprcheckboxchecked = isset( $fields[ $settings['sendinblue_gdpr_checkbox_field'] ] ) ? $fields[ $settings['sendinblue_gdpr_checkbox_field'] ] : '';
 			if ($gdprcheckboxchecked != "on") {
-				if( webtica_sendinblue_free_debug_enabled() ) { error_log('Elementor forms Sendinblue integration - GDPR Checkbox was not thicked.'); }
-				return;
+				return new WP_Error( 'sendinblue_skipped', 'GDPR Checkbox was not thicked.' );
 			}
 		}
 
 		// Make sure that the user has an email
 		if ( empty( $fields[ $settings['sendinblue_email_field'] ] ) ) {
-			if( webtica_sendinblue_free_debug_enabled() ) { error_log('Elementor forms Sendinblue integration - Client did not enter an e-mail.'); }
-			return;
+			return new WP_Error( 'sendinblue_skipped', 'Client did not enter an e-mail.' );
 		}
 
 		// Build attributes array
@@ -960,8 +1107,9 @@ class Sendinblue_Integration_Action_After_Submit extends \ElementorPro\Modules\F
 		// Add firstname attribute if both attribute name and field ID are set
 		if ( ! empty( $settings['sendinblue_name_attribute_field'] ) &&
 		     ! empty( $settings['sendinblue_name_field'] ) &&
-		     isset( $fields[$settings['sendinblue_name_field']] ) ) {
-			$name_value = $fields[$settings['sendinblue_name_field']];
+		     isset( $fields[$settings['sendinblue_name_field']] ) &&
+		     ! $this->is_empty_submitted_value( $fields[$settings['sendinblue_name_field']] ) ) {
+			$name_value = $this->flatten_submitted_value( $fields[$settings['sendinblue_name_field']] );
 
 			// Auto-format phone numbers for SMS and WHATSAPP attributes
 			if ( $this->is_phone_attribute( $settings['sendinblue_name_attribute_field'] ) && ! empty( $name_value ) ) {
@@ -989,8 +1137,9 @@ class Sendinblue_Integration_Action_After_Submit extends \ElementorPro\Modules\F
 		// Add lastname attribute if both attribute name and field ID are set
 		if ( ! empty( $settings['sendinblue_last_name_attribute_field'] ) &&
 		     ! empty( $settings['sendinblue_last_name_field'] ) &&
-		     isset( $fields[$settings['sendinblue_last_name_field']] ) ) {
-			$lastname_value = $fields[$settings['sendinblue_last_name_field']];
+		     isset( $fields[$settings['sendinblue_last_name_field']] ) &&
+		     ! $this->is_empty_submitted_value( $fields[$settings['sendinblue_last_name_field']] ) ) {
+			$lastname_value = $this->flatten_submitted_value( $fields[$settings['sendinblue_last_name_field']] );
 
 			// Auto-format phone numbers for SMS and WHATSAPP attributes
 			if ( $this->is_phone_attribute( $settings['sendinblue_last_name_attribute_field'] ) && ! empty( $lastname_value ) ) {
@@ -1113,6 +1262,8 @@ class Sendinblue_Integration_Action_After_Submit extends \ElementorPro\Modules\F
 			if( webtica_sendinblue_free_debug_enabled() ) {
 				error_log('Elementor forms Sendinblue integration - Double optin response: ' . wp_json_encode($double_optin_response));
 			}
+
+			return $this->check_brevo_response( $double_optin_response );
 		}
 		else {
 			// Prepare request body for regular contact addition
@@ -1147,6 +1298,30 @@ class Sendinblue_Integration_Action_After_Submit extends \ElementorPro\Modules\F
 			if( webtica_sendinblue_free_debug_enabled() ) {
 				error_log('Elementor forms Sendinblue integration - Contact response: ' . wp_json_encode($contact_response));
 			}
+
+			return $this->check_brevo_response( $contact_response );
 		}
+	}
+
+	/**
+	 * Turn a Brevo HTTP response into true or a WP_Error.
+	 *
+	 * @param array|WP_Error $response Response of wp_remote_post().
+	 * @return true|WP_Error
+	 */
+	private function check_brevo_response( $response ) {
+		if ( is_wp_error( $response ) ) {
+			return new WP_Error( 'sendinblue_request_failed', 'Brevo request failed: ' . $response->get_error_message() );
+		}
+
+		$code = (int) wp_remote_retrieve_response_code( $response );
+		if ( $code < 200 || $code >= 300 ) {
+			return new WP_Error(
+				'sendinblue_api_error',
+				sprintf( 'Brevo returned HTTP %d: %s', $code, wp_strip_all_tags( wp_remote_retrieve_body( $response ) ) )
+			);
+		}
+
+		return true;
 	}
 }

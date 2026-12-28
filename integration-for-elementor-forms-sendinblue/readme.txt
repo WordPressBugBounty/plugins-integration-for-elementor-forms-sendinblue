@@ -2,9 +2,9 @@
 Contributors: webtica
 Tags: sendinblue, brevo, elementor, elementor pro, forms
 Requires at least: 5.0
-Tested up to: 7.1.4
+Tested up to: 7.2.0
 Requires PHP: 7.0
-Stable tag: 2.1.5
+Stable tag: 2.2.0
 License: GPLv3
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -38,8 +38,8 @@ Feel free to post any feature requests and possible issues.
 2. Activate the plugin through the 'Plugins' menu in WordPress.
 3. Go to Pages > Add New
 4. Press the 'Edit with Elementor' button.
-5. Drag and drop the form widget of Elementor Pro from the left panel onto the content area, and find the Sendinblue action in the "Actions after submit" dropdown.
-6. Fill your Sendinblue data and Key and you are all set. All users will be added after they submit the form.
+5. Drag and drop the form widget of Elementor Pro from the left panel onto the content area, and find the Brevo action in the "Actions after submit" dropdown.
+6. Fill your Brevo data and Key and you are all set. All users will be added after they submit the form.
 
 == Frequently Asked Questions ==
 
@@ -53,13 +53,29 @@ Yes, all the other form widget integrations will be available.
 
 **Does this also work with Brevo?**
 
-Yes, Sendinblue has changed it name and branding to Brevo. The integration will still work.
+Yes, Sendinblue has changed its name and branding to Brevo. This integration works with your Brevo account (the plugin keeps its old name so existing installs keep working).
+
+**Does this work with the new Elementor V4 (atomic) Form?**
+
+Yes, from version 2.2.0. Add the Form element, enable "Brevo" (or "Brevo Unsubscribe") under "Actions after submit" and fill in the Brevo section. By default the e-mail field (ID `e-form-email`), first name (`e-form-first-name`) and last name (`e-form-last-name`) are sent to Brevo. The V4 settings are also readable by Elementor MCP: every setting has a description for AI agents, and the API key can never be read or set through MCP. The classic (V3) Form widget keeps working as before.
 
 **How do I configure SMS or WHATSAPP fields?**
 
 Select SMS or WHATSAPP as the attribute in either the Name or Lastname field mapping. When selected, a country code field will automatically appear where you can set your default country code (e.g., 32 for Belgium, 1 for USA). The plugin will automatically format phone numbers from local format (e.g., 0471234567) to international format (e.g., 32471234567).
 
 == Changelog ==
+
+= 2.2.0 - 2026-12-28 =
+* New: Brevo and Brevo Unsubscribe actions for the new Elementor V4 (atomic) Form, including Elementor MCP support (every setting has a description for AI agents, the API key can never be read or set through MCP)
+* New: the V4 Brevo action reports configuration and Brevo API errors in the PHP error log and to Elementor instead of failing silently
+* Performance: fixed a very slow database query on sites with many Elementor revisions. The scan for forms that use this action (needed for the API key and custom attribute dropdowns in the editor) now skips revisions and autosaves, runs once instead of twice, only runs in the Elementor editor (never when a visitor views a page or submits a form; no Brevo request is made there either), and is cached for 12 hours (also cleared when a form using this action is saved). It can be switched off with define( 'WEBTICA_SENDINBLUE_DISABLE_FORM_SCAN', true ) or the webtica_sendinblue_scan_forms filter
+* Fixed empty optional form fields overwriting existing contact data in Brevo: first name / last name (or SMS/WHATSAPP) mappings with an empty submitted value are now skipped instead of being sent as an empty value
+* The classic (V3) form action now checks the response of Brevo (visible in the debug log when debug logging is on)
+* Unsubscribe: a contact that no longer exists in Brevo is no longer treated as an error
+* The classic (V3) labels now say Brevo instead of Sendinblue (the internal setting keys are unchanged, existing forms keep working)
+* Tested Elementor up to 4.4.4
+* Tested Elementor PRO up to 4.4.4
+* Tested WordPress up to 7.2.0
 
 = 2.1.5 - 2026-10-30 =
 * Fixed the Elementor editor hanging (504 timeout) on Brevo accounts with 100 or more contact attributes: the attributes are now fetched in a single request, as the Brevo attributes endpoint is not paginated
